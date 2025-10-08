@@ -1,0 +1,21 @@
+# --- Terraform local dirs/files (do NOT commit) ---
+**/.terraform/**
+*.tfstate
+*.tfstate.*
+.terraform.tfstate.lock.info
+crash.log
+
+# Terraform overrides (local)
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Local plans & zips
+tfplan
+tfplan.*
+*.zip
+
+# OS/editor noise
+.DS_Store
+Thumbs.db

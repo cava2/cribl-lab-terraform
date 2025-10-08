@@ -1,0 +1,119 @@
+image:
+  name: hashicorp/terraform:1.13.3
+  entrypoint: [""]
+
+stages:
+  - validate
+  - plan
+  - apply
+  - stop
+  - start
+  - destroy
+
+variables:
+  TF_ROOT: "terraform/envs/dev" # Default. To change it, go to GitLab → Settings → CI/CD → Variables.
+  TF_WORKSPACE: "cohort-01" # Default. To change it, go to GitLab → Settings → CI/CD → Variables.
+  TF_VARS_FILE: "dev.cohort-01.tfvars"# Default. To change it, go to GitLab → Settings → CI/CD → Variables.
+  AWS_DEFAULT_REGION: "eu-west-2"  # Default. To change it, go to GitLab → Settings → CI/CD → Variables.
+
+.before_terraform: &before_terraform
+  - cd "$TF_ROOT"
+  - echo "Initializing Terraform..."
+  - terraform --version
+  - terraform init -input=false -reconfigure
+  - |
+    echo "Ensuring workspace '$TF_WORKSPACE' exists..."
+    WS="$TF_WORKSPACE"
+    unset TF_WORKSPACE
+    if ! terraform workspace list | tr -d '*' | awk '{$1=$1};1' | grep -qx "$WS"; then
+      echo "Creating workspace $WS..."
+      terraform workspace new "$WS"
+    else
+      echo "Workspace $WS already exists."
+    fi
+    export TF_WORKSPACE="$WS"
+    echo "Using workspace: $TF_WORKSPACE"
+
+.validate: &validate
+  stage: validate
+  before_script: *before_terraform
+  script:
+    - terraform validate
+
+validate:
+  <<: *validate
+
+plan:
+  stage: plan
+  before_script: *before_terraform
+  script:
+    - terraform plan -var-file="$TF_VARS_FILE" -out=tfplan
+  artifacts:
+    paths:
+      - "$TF_ROOT/tfplan"
+    expire_in: 1 week
+  rules:
+    - when: manual
+
+apply:
+  stage: apply
+  before_script: *before_terraform
+  script:
+    - terraform apply -auto-approve -var-file="$TF_VARS_FILE"
+  rules:
+    - when: manual
+
+stop:
+  stage: stop
+  image:
+    name: amazon/aws-cli
+    entrypoint: [""]
+  script:
+    - echo "Stopping EC2 instances tagged with 'cohort_id=$TF_WORKSPACE'..."
+    - |
+      INSTANCE_IDS=$(aws ec2 describe-instances \
+        --filters "Name=tag:cohort_id,Values=$TF_WORKSPACE" "Name=instance-state-name,Values=running" \
+        --query "Reservations[*].Instances[*].InstanceId" \
+        --output text)
+      echo "Matched instance IDs: $INSTANCE_IDS"
+      if [ -n "$INSTANCE_IDS" ]; then
+        aws ec2 stop-instances --instance-ids $INSTANCE_IDS
+      else
+        echo "No running instances found to stop."
+      fi
+  rules:
+    - when: manual
+
+
+start:
+  stage: start
+  image:
+    name: amazon/aws-cli
+    entrypoint: [""]
+  script:
+    - echo "Starting EC2 instances tagged with 'Environment=$TF_WORKSPACE'..."
+    - |
+      INSTANCE_IDS=$(aws ec2 describe-instances \
+        --filters "Name=tag:cohort_id,Values=$TF_WORKSPACE" "Name=instance-state-name,Values=stopped" \
+        --query "Reservations[*].Instances[*].InstanceId" \
+        --output text)
+      if [ -n "$INSTANCE_IDS" ]; then
+        aws ec2 start-instances --instance-ids $INSTANCE_IDS
+      else
+        echo "No stopped instances found to start."
+      fi
+  rules:
+    - when: manual
+
+destroy:
+  stage: destroy
+  needs: []                 # ← decouple from earlier stages (ignore stage deps)
+  when: manual              # ← always show a manual “Play” button
+  allow_failure: true       # ← don’t block pipeline if destroy itself fails
+  image:
+    name: hashicorp/terraform:1.13.3
+    entrypoint: [""]
+  before_script: *before_terraform
+  script:
+    - terraform destroy -auto-approve -var-file="$TF_VARS_FILE"
+
